@@ -5,7 +5,6 @@
       "root": ".",
       "framework": "fastapi",
       "entrypoint": "backend_entrypoint:app",
-      "installCommand": "pip install -r requirements.txt",
       "functions": {
         "backend_entrypoint.py": {
           "includeFiles": "dataset/processed/coffee_daily_dataset.csv"

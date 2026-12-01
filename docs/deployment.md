@@ -25,9 +25,12 @@ all other paths go to the frontend service.
 6. Deploy from the Vercel dashboard. The initial backend startup creates the
    schema and seeds the built-in dataset, default parameters, and scenarios.
 
-The `.python-version` file selects Python 3.12. Root `requirements.txt` includes
-the backend dependencies. The backend service explicitly bundles
-`dataset/processed/coffee_daily_dataset.csv`, which the built-in dataset uses.
+The `.python-version` file selects Python 3.12. Root `requirements.txt` lists
+runtime dependencies only; test and development dependencies remain in
+`backend/requirements.txt`. Keep the backend service's custom install command
+unset so Vercel can optimize the Python function bundle. The backend service
+explicitly bundles `dataset/processed/coffee_daily_dataset.csv`, which the
+built-in dataset uses.
 
 ### Deployment limitation: uploaded datasets
 
