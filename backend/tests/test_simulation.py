@@ -32,6 +32,10 @@ def test_api_health_and_observed_data():
         assert health.status_code == 200
         assert health.json()["status"] == "healthy"
 
+        dashboard = client.get("/api/dashboard")
+        assert dashboard.status_code == 200
+        assert dashboard.json()["total_days"] == 181
+
         observed = client.get("/api/observed-daily")
         assert observed.status_code == 200
         assert len(observed.json()["rows"]) == 181

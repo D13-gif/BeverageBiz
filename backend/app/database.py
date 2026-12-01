@@ -10,10 +10,18 @@ from typing import Generator
 # Define Base here to avoid circular imports
 Base = declarative_base()
 
+
+def normalize_database_url(database_url: str) -> str:
+    """Select the installed psycopg2 driver without changing connection details."""
+    for scheme in ("postgresql+psycopg://", "postgresql://"):
+        if database_url.startswith(scheme):
+            return "postgresql+psycopg2://" + database_url[len(scheme):]
+    return database_url
+
+
 # Database URL - supports PostgreSQL, SQLite for development
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "sqlite:///./beveragebiz.db"
+DATABASE_URL = normalize_database_url(
+    os.getenv("DATABASE_URL", "sqlite:///./beveragebiz.db")
 )
 if os.getenv("VERCEL") == "1" and DATABASE_URL.startswith("sqlite:"):
     raise RuntimeError("Vercel deployment requires DATABASE_URL to point to persistent PostgreSQL.")

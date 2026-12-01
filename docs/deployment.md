@@ -18,6 +18,10 @@ all other paths go to the frontend service.
    PostgreSQL database for each Vercel environment. Do not use the example
    SQLite URL in Vercel: serverless local files are not durable across
    instances or deployments.
+   For Supabase Transaction Pooler, use its connection string and port `6543`.
+   The backend normalizes `postgresql://` and `postgresql+psycopg://` schemes
+   to `postgresql+psycopg2://` to use the installed `psycopg2-binary` driver;
+   the host, credentials, port, database, and query parameters are preserved.
 5. Configure `MAX_UPLOAD_BYTES` (for example `10485760`) and, if direct
    cross-origin clients will call the API, `CORS_ALLOWED_ORIGINS` with the
    deployed frontend origin. The frontend and backend share one origin through
