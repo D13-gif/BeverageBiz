@@ -9,9 +9,8 @@ all other paths go to the frontend service.
 ### Manual Vercel setup
 
 1. Import `D13-gif/BeverageBiz` from the Vercel dashboard.
-2. Set **Root Directory** to `BeverageBiz-Research` (the application directory
-   within this Git repository), and leave the Vercel project connected to the
-   repository's `master` branch.
+2. Set **Root Directory** to the repository root (`.`) and connect the Vercel
+   project to the `main` branch.
 3. Make sure Vercel Services is available for the project. The committed
    `vercel.json` defines the frontend and backend services; do not override the
    per-service build settings in the dashboard.
@@ -53,7 +52,7 @@ is implemented. The PostgreSQL database alone does not persist uploaded files.
 Backend:
 
 ```powershell
-cd BeverageBiz-Research\backend
+cd backend
 python -m pip install -r requirements.txt
 python -m uvicorn app.main:app --reload --port 8000
 ```
@@ -61,7 +60,7 @@ python -m uvicorn app.main:app --reload --port 8000
 Frontend:
 
 ```powershell
-cd BeverageBiz-Research\frontend
+cd frontend
 npm ci
 npm run dev
 ```

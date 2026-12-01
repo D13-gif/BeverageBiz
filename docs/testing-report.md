@@ -17,7 +17,7 @@
 Perintah:
 
 ```bash
-cd BeverageBiz-Research/backend
+cd backend
 python -m pytest -q
 ```
 
@@ -25,7 +25,7 @@ python -m pytest -q
 Perintah:
 
 ```bash
-cd BeverageBiz-Research/frontend
+cd frontend
 npm run build
 ```
 

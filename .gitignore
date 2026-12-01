@@ -1,13 +1,30 @@
 **/.env
 **/venv/
 **/__pycache__/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
 **/*.pyc
 **/node_modules/
 **/dist/
 **/.vite/
+**/.vercel/
+**/.env.local
+**/.env.*.local
 *.db
 *.sqlite
 *.sqlite3
 **/uploads/
 **/raw/
 **/Coffee Shop Sales.xlsx
+
+# Local research artifacts and workspace-specific helpers
+/.kilo/
+/fix_notebook.py
+/rules.md
+/BeverageBiz-Research/notebooks/
+/BeverageBiz-Research/research/
+/BeverageBiz-Research/results/
+/BeverageBiz-Research/dataset/processed/coffee_transaction_clean.csv
+/BeverageBiz-Research/frontend/README.md
+/BeverageBiz-Research/frontend/src/assets/
