@@ -18,7 +18,7 @@ from pathlib import Path
 import os
 
 # Import database
-from app.database import init_db, get_db
+from app.database import init_db, get_db, SessionLocal
 from sqlalchemy.orm import Session
 
 # Import schemas
@@ -28,7 +28,7 @@ from app.schemas import (
     ScenarioCreate, ScenarioResponse,
     SimulationRunCreate, SimulationRunResponse,
     SimulationResultResponse,
-    ReferenceCreate, ReferenceResponse,
+    ReferenceCreate, ReferenceUpdate, ReferenceResponse,
     DashboardSummary,
     ExportRequest,
 )
@@ -72,6 +72,7 @@ async def lifespan(app: FastAPI):
     # Startup
     print("Starting BeverageBiz Analytics API...")
     init_db()
+    seed_project_defaults()
     yield
     # Shutdown
     print("Shutting down BeverageBiz Analytics API...")
@@ -83,6 +84,61 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+
+def seed_project_defaults():
+    """Make the packaged processed dataset and predefined scenarios addressable in DB."""
+    from app.schemas import Dataset, Scenario, BusinessParameters
+
+    daily_path = Path(__file__).resolve().parents[2] / "dataset" / "processed" / "coffee_daily_dataset.csv"
+    if not daily_path.exists():
+        return
+
+    db = SessionLocal()
+    try:
+        if not db.query(Dataset).filter(Dataset.id == "builtin-coffee-2023").first():
+            daily_df = pd.read_csv(daily_path)
+            db.add(Dataset(
+                id="builtin-coffee-2023",
+                name="Maven Roasters Coffee (processed)",
+                filename="coffee_daily_dataset.csv",
+                file_path=str(daily_path),
+                total_rows=149116,
+                total_columns=11,
+                date_range_start=pd.to_datetime(daily_df["date"].min()).date(),
+                date_range_end=pd.to_datetime(daily_df["date"].max()).date(),
+                coffee_rows=58416,
+                daily_rows=len(daily_df),
+                status="processed",
+            ))
+
+        for scenario in DEFAULT_SCENARIOS.values():
+            if not db.query(Scenario).filter(Scenario.id == scenario.scenario_id).first():
+                db.add(Scenario(
+                    id=scenario.scenario_id,
+                    name=scenario.name,
+                    demand_factor=scenario.demand_factor,
+                    material_cost_factor=scenario.material_cost_factor,
+                    description=scenario.description,
+                    is_predefined=True,
+                ))
+
+        if not db.query(BusinessParameters).filter(BusinessParameters.id == "builtin-default").first():
+            defaults = SimulationParameters()
+            db.add(BusinessParameters(
+                id="builtin-default",
+                name="Parameter bawaan (asumsi sementara)",
+                description="Nilai awal model; bukan data operasional aktual.",
+                **defaults.to_dict(),
+                source="asumsi sementara",
+                is_default=True,
+            ))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 # Kompatibilitas dengan kontrak API rules.md (/api).
 # Semua route dapat diakses melalui prefix /api maupun route asli.
@@ -98,7 +154,10 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         origin.strip()
-        for origin in os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+        for origin in os.getenv(
+            "CORS_ALLOWED_ORIGINS",
+            "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000",
+        ).split(",")
         if origin.strip()
     ],
     allow_credentials=True,
@@ -159,7 +218,6 @@ def resolve_daily_dataset_path(dataset) -> Optional[Path]:
     """Resolve the processed daily CSV from a dataset upload record."""
     if not dataset.file_path:
         return None
-
     coffee_path = Path(dataset.file_path)
     candidates = [
         coffee_path.with_name(coffee_path.stem.replace("_coffee_transaction_clean", "_coffee_daily_dataset") + ".csv"),
@@ -172,6 +230,10 @@ def resolve_daily_dataset_path(dataset) -> Optional[Path]:
             if candidate.name.endswith("_coffee_daily_dataset.csv") or candidate.name == "coffee_daily_dataset.csv":
                 return candidate
     return None
+
+
+def decode_snapshot(snapshot: Optional[str]) -> Optional[Dict[str, Any]]:
+    return json.loads(snapshot) if snapshot else None
 
 
 # ============================================================
@@ -215,7 +277,7 @@ async def get_dashboard_summary(db: Session = Depends(get_db)):
     total_coffee_sold = daily_df["demand_observed"].sum()
     total_revenue = daily_df["revenue_observed"].sum()
     avg_daily_sales = daily_df["demand_observed"].mean()
-    avg_selling_price = daily_df["average_price"].mean()
+    avg_selling_price = total_revenue / total_coffee_sold if total_coffee_sold else 0.0
 
     # Top products (from transaction data if available)
     top_products = [
@@ -304,6 +366,11 @@ async def upload_dataset(
     db: Session = Depends(get_db)
 ):
     """Upload and validate a new dataset."""
+    if os.getenv("VERCEL") == "1":
+        raise HTTPException(
+            status_code=503,
+            detail="Dataset uploads require durable object storage, which is not configured for this deployment.",
+        )
     from app.schemas import Dataset
     allowed_extensions = (".csv", ".xlsx")
     filename_lower = file.filename.lower()
@@ -323,7 +390,7 @@ async def upload_dataset(
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"File content could not be read: {exc}")
 
-    # Validate required columns
+    df.columns = [str(column).strip().lower().replace(" ", "_") for column in df.columns]
     required_columns = [
         "transaction_id", "transaction_date", "transaction_time",
         "transaction_qty", "store_id", "store_location",
@@ -391,6 +458,43 @@ async def get_dataset(dataset_id: str, db: Session = Depends(get_db)):
         status=dataset.status,
         created_at=dataset.created_at.isoformat()
     )
+
+
+def load_dataset_source(dataset):
+    if not dataset.file_path or not Path(dataset.file_path).exists():
+        raise HTTPException(status_code=404, detail="Dataset source file not found")
+    source_path = Path(dataset.file_path)
+    if source_path.suffix.lower() == ".csv":
+        return pd.read_csv(source_path)
+    return pd.read_excel(source_path, engine="openpyxl")
+
+
+@app.get("/datasets/{dataset_id}/preview", tags=["Datasets"])
+async def preview_dataset(dataset_id: str, limit: int = 20, db: Session = Depends(get_db)):
+    """Return bounded source preview and data-quality metadata."""
+    from app.schemas import Dataset
+
+    if limit < 1 or limit > 100:
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 100")
+    dataset = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    df = load_dataset_source(dataset)
+    missing = {str(column): int(count) for column, count in df.isna().sum().items()}
+    date_column = "transaction_date" if "transaction_date" in df.columns else "date" if "date" in df.columns else None
+    valid_dates = pd.to_datetime(df[date_column], errors="coerce").dropna() if date_column else pd.Series(dtype="datetime64[ns]")
+    return {
+        "dataset_id": dataset_id,
+        "source_representation": "daily_aggregated" if "demand_observed" in df.columns else "raw_transactions",
+        "row_count": int(len(df)),
+        "column_count": int(len(df.columns)),
+        "columns": [str(column) for column in df.columns],
+        "missing_values": missing,
+        "duplicate_rows": int(df.duplicated().sum()),
+        "date_range_start": valid_dates.min().date().isoformat() if not valid_dates.empty else None,
+        "date_range_end": valid_dates.max().date().isoformat() if not valid_dates.empty else None,
+        "preview": dataframe_to_records(df.head(limit)),
+    }
 
 
 @app.get("/datasets/{dataset_id}/daily", tags=["Datasets"])
@@ -483,7 +587,6 @@ async def process_dataset(dataset_id: str, db: Session = Depends(get_db)):
         coffee.to_csv(coffee_path, index=False)
         daily.to_csv(daily_path, index=False)
 
-        dataset.file_path = str(coffee_path)
         dataset.status = "processed"
         dataset.coffee_rows = len(coffee)
         dataset.daily_rows = len(daily)
@@ -595,6 +698,11 @@ async def create_parameters(param: ParametersCreate, db: Session = Depends(get_d
     )
 
 
+@app.get("/parameters/default", response_model=ParametersResponse, tags=["Parameters"])
+async def default_parameters_route(db: Session = Depends(get_db)):
+    return await get_default_parameters(db)
+
+
 @app.get("/parameters/{param_id}", response_model=ParametersResponse, tags=["Parameters"])
 async def get_parameters(param_id: str, db: Session = Depends(get_db)):
     """Get parameter set by ID."""
@@ -662,7 +770,6 @@ async def update_parameters(param_id: str, param: ParametersUpdate, db: Session 
     )
 
 
-@app.get("/parameters/default", response_model=ParametersResponse, tags=["Parameters"])
 async def get_default_parameters(db: Session = Depends(get_db)):
     """Get default simulation parameters."""
     from app.schemas import BusinessParameters
@@ -865,7 +972,7 @@ async def run_saved_simulation(
     db: Session = Depends(get_db)
 ):
     """Run simulation with saved dataset and parameters, store results in database."""
-    from app.schemas import Dataset, BusinessParameters, SimulationRun, SimulationResult
+    from app.schemas import Dataset, BusinessParameters, SimulationRun, SimulationResult, Scenario as ScenarioModel
 
     # Get dataset
     dataset = db.query(Dataset).filter(Dataset.id == request.dataset_id).first()
@@ -901,7 +1008,17 @@ async def run_saved_simulation(
         parameters = SimulationParameters()
 
     # Get scenario
-    scenario = get_scenario_config(request.scenario_id)
+    scenario_row = db.query(ScenarioModel).filter(ScenarioModel.id == request.scenario_id).first()
+    if scenario_row:
+        scenario = ScenarioConfig(
+            scenario_id=scenario_row.id,
+            name=scenario_row.name,
+            demand_factor=scenario_row.demand_factor,
+            material_cost_factor=scenario_row.material_cost_factor,
+            description=scenario_row.description or "",
+        )
+    else:
+        scenario = get_scenario_config(request.scenario_id)
 
     # Run simulation
     import time
@@ -942,6 +1059,8 @@ async def run_saved_simulation(
         service_level=summary.get("service_level"),
         final_cash=summary.get("final_cash"),
         execution_time_seconds=execution_time,
+        parameters_snapshot=json.dumps(parameters.to_dict()),
+        scenario_snapshot=json.dumps(scenario.to_dict()),
     )
     db.add(run)
     db.flush()
@@ -1006,8 +1125,53 @@ async def run_saved_simulation(
         model_version=run.model_version,
         execution_time_seconds=run.execution_time_seconds,
         status=run.status,
-        created_at=run.created_at.isoformat()
+        created_at=run.created_at.isoformat(),
+        parameters_snapshot=decode_snapshot(run.parameters_snapshot),
+        scenario_snapshot=decode_snapshot(run.scenario_snapshot),
     )
+
+
+@app.get("/simulation/runs", response_model=List[SimulationRunResponse], tags=["Simulation"])
+async def list_simulation_runs(limit: int = 50, db: Session = Depends(get_db)):
+    """List recent persisted runs for the report history page."""
+    from app.schemas import SimulationRun
+
+    if limit < 1 or limit > 200:
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 200")
+    runs = db.query(SimulationRun).order_by(SimulationRun.created_at.desc()).limit(limit).all()
+    return [
+        SimulationRunResponse(
+            id=run.id,
+            experiment_id=run.experiment_id,
+            scenario_id=run.scenario_id,
+            dataset_id=run.dataset_id,
+            parameters_id=run.parameters_id,
+            start_date=run.start_date.isoformat() if run.start_date else None,
+            end_date=run.end_date.isoformat() if run.end_date else None,
+            num_days=run.num_days,
+            total_demand=run.total_demand,
+            total_production=run.total_production,
+            total_sales=run.total_sales,
+            total_revenue=run.total_revenue,
+            total_variable_cost=run.total_variable_cost,
+            total_fixed_cost=run.total_fixed_cost,
+            total_profit=run.total_profit,
+            avg_daily_profit=run.avg_daily_profit,
+            final_inventory=run.final_inventory,
+            avg_inventory=run.avg_inventory,
+            capacity_shortage_days=run.capacity_shortage_days,
+            inventory_shortage_days=run.inventory_shortage_days,
+            service_level=run.service_level,
+            final_cash=run.final_cash,
+            model_version=run.model_version,
+            execution_time_seconds=run.execution_time_seconds,
+            status=run.status,
+            created_at=run.created_at.isoformat(),
+            parameters_snapshot=decode_snapshot(run.parameters_snapshot),
+            scenario_snapshot=decode_snapshot(run.scenario_snapshot),
+        )
+        for run in runs
+    ]
 
 
 @app.get("/simulation/{run_id}", response_model=SimulationRunResponse, tags=["Simulation"])
@@ -1043,7 +1207,9 @@ async def get_simulation_run(run_id: str, db: Session = Depends(get_db)):
         model_version=run.model_version,
         execution_time_seconds=run.execution_time_seconds,
         status=run.status,
-        created_at=run.created_at.isoformat()
+        created_at=run.created_at.isoformat(),
+        parameters_snapshot=decode_snapshot(run.parameters_snapshot),
+        scenario_snapshot=decode_snapshot(run.scenario_snapshot),
     )
 
 
@@ -1302,6 +1468,40 @@ async def create_reference(reference: ReferenceCreate, db: Session = Depends(get
         supported_variables=ref.supported_variables,
         relevance_notes=ref.relevance_notes,
         created_at=ref.created_at.isoformat()
+    )
+
+
+@app.put("/references/{reference_id}", response_model=ReferenceResponse, tags=["References"])
+async def update_reference(
+    reference_id: str,
+    reference: ReferenceUpdate,
+    db: Session = Depends(get_db),
+):
+    """Update an existing research reference."""
+    from app.schemas import ResearchReference
+
+    ref = db.query(ResearchReference).filter(ResearchReference.id == reference_id).first()
+    if not ref:
+        raise HTTPException(status_code=404, detail="Reference not found")
+
+    updates = reference.model_dump(exclude_unset=True)
+    if not updates:
+        raise HTTPException(status_code=400, detail="At least one field must be provided")
+    for field, value in updates.items():
+        setattr(ref, field, value)
+    db.commit()
+    db.refresh(ref)
+    return ReferenceResponse(
+        id=ref.id,
+        title=ref.title,
+        authors=ref.authors,
+        year=ref.year,
+        journal=ref.journal,
+        doi=ref.doi,
+        url=ref.url,
+        supported_variables=ref.supported_variables,
+        relevance_notes=ref.relevance_notes,
+        created_at=ref.created_at.isoformat(),
     )
 
 

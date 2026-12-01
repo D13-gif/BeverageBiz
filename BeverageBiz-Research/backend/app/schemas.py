@@ -121,6 +121,8 @@ class SimulationRun(Base):
     
     # Metadata
     model_version = Column(String(50), default="1.0.0")
+    parameters_snapshot = Column(Text, nullable=True)
+    scenario_snapshot = Column(Text, nullable=True)
     execution_time_seconds = Column(Float, nullable=True)
     status = Column(String(50), default="completed")
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -341,6 +343,8 @@ class SimulationRunResponse(BaseModel):
     execution_time_seconds: Optional[float]
     status: str
     created_at: str
+    parameters_snapshot: Optional[Dict[str, Any]] = None
+    scenario_snapshot: Optional[Dict[str, Any]] = None
 
 class SimulationResultResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -373,6 +377,17 @@ class SimulationResultResponse(BaseModel):
 
 class ReferenceCreate(BaseModel):
     title: str
+    authors: Optional[str] = None
+    year: Optional[int] = None
+    journal: Optional[str] = None
+    doi: Optional[str] = None
+    url: Optional[str] = None
+    supported_variables: Optional[str] = None
+    relevance_notes: Optional[str] = None
+
+
+class ReferenceUpdate(BaseModel):
+    title: Optional[str] = None
     authors: Optional[str] = None
     year: Optional[int] = None
     journal: Optional[str] = None

@@ -2,7 +2,7 @@
 Database connection and session management.
 """
 import os
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, Session, declarative_base
 from contextlib import contextmanager
 from typing import Generator
@@ -15,6 +15,8 @@ DATABASE_URL = os.getenv(
     "DATABASE_URL",
     "sqlite:///./beveragebiz.db"
 )
+if os.getenv("VERCEL") == "1" and DATABASE_URL.startswith("sqlite:"):
+    raise RuntimeError("Vercel deployment requires DATABASE_URL to point to persistent PostgreSQL.")
 
 # Create engine
 if DATABASE_URL.startswith("sqlite"):
@@ -37,6 +39,16 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 def init_db():
     """Initialize database tables."""
     Base.metadata.create_all(bind=engine)
+    if "simulation_runs" in inspect(engine).get_table_names():
+        existing_columns = {
+            column["name"] for column in inspect(engine).get_columns("simulation_runs")
+        }
+        with engine.begin() as connection:
+            for column_name in ("parameters_snapshot", "scenario_snapshot"):
+                if column_name not in existing_columns:
+                    connection.execute(
+                        text(f"ALTER TABLE simulation_runs ADD COLUMN {column_name} TEXT")
+                    )
 
 
 def get_db() -> Generator[Session, None, None]:
